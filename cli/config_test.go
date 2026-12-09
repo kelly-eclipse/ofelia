@@ -7,6 +7,7 @@ import (
 	defaults "github.com/mcuadros/go-defaults"
 	"github.com/mcuadros/ofelia/core"
 	"github.com/mcuadros/ofelia/middlewares"
+	"github.com/moby/moby/api/types/container"
 	. "gopkg.in/check.v1"
 	gcfg "gopkg.in/gcfg.v1"
 )
@@ -410,6 +411,106 @@ func (s *SuiteConfig) TestLabelsConfig(c *C) {
 		if !c.Check(conf, DeepEquals, t.ExpectedConfig) {
 			c.Errorf("Test %q\nExpected %s, but got %s", t.Comment, toJSON(t.ExpectedConfig), toJSON(conf))
 		}
+	}
+}
+
+func (s *SuiteConfig) TestLabelsReloadKeepsFileJobs(c *C) {
+	testcases := []struct {
+		Ini     string
+		Job     func(conf *Config, name string) core.Job
+		Comment string
+	}{
+		{
+			Ini: `
+				[job-exec "file-job"]
+				schedule = @every 10s
+				command = echo file
+				`,
+			Job:     func(conf *Config, name string) core.Job { return conf.ExecJobs[name] },
+			Comment: "Test job-exec from config file survives label reload",
+		},
+		{
+			Ini: `
+				[job-run "file-job"]
+				schedule = @every 8h
+				command = echo file
+				`,
+			Job:     func(conf *Config, name string) core.Job { return conf.RunJobs[name] },
+			Comment: "Test job-run from config file survives label reload",
+		},
+	}
+
+	for _, t := range testcases {
+		comment := Commentf("%s", t.Comment)
+
+		conf, err := BuildFromString(t.Ini, &TestLogger{})
+		c.Assert(err, IsNil, comment)
+
+		conf.sh = core.NewScheduler(&TestLogger{})
+		conf.dockerHandler = &DockerHandler{}
+		c.Assert(conf.InitializeApp(), IsNil, comment)
+
+		fileJob := t.Job(conf, "file-job")
+		conf.dockerLabelsUpdate(map[string]map[string]string{})
+
+		c.Assert(conf.sh.CronJobs(), HasLen, 1, comment)
+		c.Assert(t.Job(conf, "file-job"), Equals, fileJob, comment)
+	}
+}
+
+func (s *SuiteConfig) TestFileJobsOverrideLabels(c *C) {
+	testcases := []struct {
+		Ini     string
+		JobType string
+		Job     func(conf *Config, name string) core.Job
+		Comment string
+	}{
+		{
+			Ini: `
+				[job-exec "file-job"]
+				schedule = @every 10s
+				command = echo file
+				`,
+			JobType: jobExec,
+			Job:     func(conf *Config, name string) core.Job { return conf.ExecJobs[name] },
+			Comment: "Test job-exec from config file overrides label job of the same name",
+		},
+		{
+			Ini: `
+				[job-run "file-job"]
+				schedule = @every 8h
+				command = echo file
+				`,
+			JobType: jobRun,
+			Job:     func(conf *Config, name string) core.Job { return conf.RunJobs[name] },
+			Comment: "Test job-run from config file overrides label job of the same name",
+		},
+	}
+
+	for _, t := range testcases {
+		comment := Commentf("%s", t.Comment)
+
+		conf, err := BuildFromString(t.Ini, &TestLogger{})
+		c.Assert(err, IsNil)
+
+		labels := map[string]string{
+			requiredLabel: "true",
+			serviceLabel:  "true",
+			labelPrefix + "." + t.JobType + ".file-job.command": "echo label",
+		}
+
+		conf.sh = core.NewScheduler(&TestLogger{})
+		conf.dockerHandler = newTestDockerHandler(&mockCLIDockerClient{
+			containers: []container.Summary{{Names: []string{"/svc"}, Labels: labels}},
+		}, nil)
+
+		fileJob := t.Job(conf, "file-job")
+
+		c.Assert(conf.InitializeApp(), IsNil)
+		c.Assert(t.Job(conf, "file-job"), Equals, fileJob, comment)
+
+		conf.dockerLabelsUpdate(map[string]map[string]string{"svc": labels})
+		c.Assert(t.Job(conf, "file-job"), Equals, fileJob, comment)
 	}
 }
 

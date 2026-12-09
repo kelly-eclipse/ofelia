@@ -282,6 +282,7 @@ func (c *Config) buildFromDockerLabels(labels map[string]map[string]string) erro
 	runJobs := make(map[string]map[string]interface{})
 	serviceJobs := make(map[string]map[string]interface{})
 	globalConfigs := make(map[string]interface{})
+	serviceContainer := ""
 
 	for c, l := range labels {
 		isServiceContainer := func() bool {
@@ -292,6 +293,11 @@ func (c *Config) buildFromDockerLabels(labels map[string]map[string]string) erro
 			}
 			return false
 		}()
+
+		// record the service container name for logging
+		if isServiceContainer {
+			serviceContainer = c
+		}
 
 		for k, v := range l {
 			parts := strings.Split(k, ".")
@@ -338,6 +344,24 @@ func (c *Config) buildFromDockerLabels(labels map[string]map[string]string) erro
 	if len(globalConfigs) > 0 {
 		if err := mapstructure.WeakDecode(globalConfigs, &c.Global); err != nil {
 			return err
+		}
+	}
+
+	// prefer the job from the config file
+	for name := range execJobs {
+		if _, ok := c.ExecJobs[name]; ok {
+			container, ok := execJobs[name]["container"].(string)
+			if !ok {
+				container = serviceContainer
+			}
+			c.logger.Warning(fmt.Sprintf("Ignoring job: name is already defined %s.%s.%s", container, jobExec, name))
+			delete(execJobs, name)
+		}
+	}
+	for name := range runJobs {
+		if _, ok := c.RunJobs[name]; ok {
+			c.logger.Warning(fmt.Sprintf("Ignoring job: name is already defined %s.%s.%s", serviceContainer, jobRun, name))
+			delete(runJobs, name)
 		}
 	}
 

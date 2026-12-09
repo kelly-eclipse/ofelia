@@ -33,6 +33,10 @@ type Config struct {
 	sh            *core.Scheduler
 	dockerHandler *DockerHandler
 	logger        core.Logger
+
+	// jobs loaded from the config file
+	fileExecJobs map[string]struct{}
+	fileRunJobs  map[string]struct{}
 }
 
 func NewConfig(logger core.Logger) *Config {
@@ -67,6 +71,16 @@ func BuildFromString(config string, logger core.Logger) (*Config, error) {
 func (c *Config) InitializeApp() error {
 	if c.sh == nil {
 		return fmt.Errorf("scheduler is not initialized yet")
+	}
+
+	// record jobs that were loaded from the config file
+	c.fileExecJobs = make(map[string]struct{}, len(c.ExecJobs))
+	for name := range c.ExecJobs {
+		c.fileExecJobs[name] = struct{}{}
+	}
+	c.fileRunJobs = make(map[string]struct{}, len(c.RunJobs))
+	for name := range c.RunJobs {
+		c.fileRunJobs[name] = struct{}{}
 	}
 
 	if c.dockerHandler != nil && c.dockerHandler.ConfigFromLabelsEnabled() {
@@ -153,8 +167,27 @@ func (c *Config) dockerLabelsUpdate(labels map[string]map[string]string) {
 	var parsedLabelConfig Config
 	parsedLabelConfig.buildFromDockerLabels(labels)
 
+	// record the service container name for logging
+	serviceContainer := ""
+	for container, l := range labels {
+		if l[serviceLabel] == "true" {
+			serviceContainer = container
+		}
+	}
+
 	// Calculate the delta execJobs
 	for name, j := range c.ExecJobs {
+		// Jobs loaded from the config override label jobs and are not part of the delta
+		if _, ok := c.fileExecJobs[name]; ok {
+			if labelJob, ok := parsedLabelConfig.ExecJobs[name]; ok {
+				container := labelJob.Container
+				if container == "" {
+					container = serviceContainer
+				}
+				c.logger.Warning(fmt.Sprintf("Ignoring job: name is already defined %s.%s.%s", container, jobExec, name))
+			}
+			continue
+		}
 		found := false
 		for newJobsName, newJob := range parsedLabelConfig.ExecJobs {
 			// Check if the schedule has changed
@@ -207,6 +240,13 @@ func (c *Config) dockerLabelsUpdate(labels map[string]map[string]string) {
 	}
 
 	for name, j := range c.RunJobs {
+		// config overrides labels
+		if _, ok := c.fileRunJobs[name]; ok {
+			if _, ok := parsedLabelConfig.RunJobs[name]; ok {
+				c.logger.Warning(fmt.Sprintf("Ignoring job: name is already defined %s.%s.%s", serviceContainer, jobRun, name))
+			}
+			continue
+		}
 		found := false
 		for newJobsName, newJob := range parsedLabelConfig.RunJobs {
 			// Check if the schedule has changed
