@@ -364,6 +364,18 @@ func (c *Config) buildFromDockerLabels(labels map[string]map[string]string) erro
 			delete(runJobs, name)
 		}
 	}
+	for name := range localJobs {
+		if _, ok := c.LocalJobs[name]; ok {
+			c.logger.Warning(fmt.Sprintf("Ignoring job: name is already defined %s.%s.%s", serviceContainer, jobLocal, name))
+			delete(localJobs, name)
+		}
+	}
+	for name := range serviceJobs {
+		if _, ok := c.ServiceJobs[name]; ok {
+			c.logger.Warning(fmt.Sprintf("Ignoring job: name is already defined %s.%s.%s", serviceContainer, jobServiceRun, name))
+			delete(serviceJobs, name)
+		}
+	}
 
 	if len(execJobs) > 0 {
 		if err := mapstructure.WeakDecode(execJobs, &c.ExecJobs); err != nil {
