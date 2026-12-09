@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	defaults "github.com/mcuadros/go-defaults"
@@ -135,6 +136,29 @@ func (s *SuiteConfig) TestConfigIni(c *C) {
 				},
 			},
 			Comment: "Test job-run with Env Variables",
+		},
+		{
+			Ini: `
+				[job-run "dup"]
+				schedule = @every 1h
+				image = image-a
+				command = echo a
+
+				[job-run "dup"]
+				command = echo b
+				user = user-b
+				`,
+			ExpectedConfig: Config{
+				RunJobs: map[string]*RunJobConfig{
+					"dup": {RunJob: core.RunJob{BareJob: core.BareJob{
+						Schedule: "@every 1h",
+						Command:  "echo a",
+					},
+						Image: "image-a",
+					}},
+				},
+			},
+			Comment: "Test duplicate job-run is dropped, not merged",
 		},
 	}
 
@@ -411,6 +435,46 @@ func (s *SuiteConfig) TestLabelsConfig(c *C) {
 		if !c.Check(conf, DeepEquals, t.ExpectedConfig) {
 			c.Errorf("Test %q\nExpected %s, but got %s", t.Comment, toJSON(t.ExpectedConfig), toJSON(conf))
 		}
+	}
+}
+
+func (s *SuiteConfig) TestLabelsConfigDuplicateJobNotMerged(c *C) {
+	labels := map[string]map[string]string{
+		"container-a": {
+			requiredLabel: "true",
+			labelPrefix + "." + jobExec + ".dup.schedule": "@every 1h",
+			labelPrefix + "." + jobExec + ".dup.command":  "echo a",
+		},
+		"container-b": {
+			requiredLabel: "true",
+			labelPrefix + "." + jobExec + ".dup.user": "user-b",
+		},
+	}
+	expectedA := Config{
+		ExecJobs: map[string]*ExecJobConfig{
+			"dup": {ExecJob: core.ExecJob{
+				BareJob: core.BareJob{
+					Schedule: "@every 1h",
+					Command:  "echo a",
+				},
+				Container: "container-a",
+			}},
+		},
+	}
+	expectedB := Config{
+		ExecJobs: map[string]*ExecJobConfig{
+			"dup": {ExecJob: core.ExecJob{
+				User:      "user-b",
+				Container: "container-b",
+			}},
+		},
+	}
+
+	var conf = Config{}
+	err := conf.buildFromDockerLabels(labels)
+	c.Assert(err, IsNil)
+	if !reflect.DeepEqual(conf, expectedA) && !reflect.DeepEqual(conf, expectedB) {
+		c.Errorf("Expected %s\nor %s, but got %s", toJSON(expectedA), toJSON(expectedB), toJSON(conf))
 	}
 }
 
